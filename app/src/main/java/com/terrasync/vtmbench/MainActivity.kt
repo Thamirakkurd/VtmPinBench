@@ -48,7 +48,7 @@ class MainActivity : AppCompatActivity() {
             FrameLayout.LayoutParams.MATCH_PARENT
         ))
 
-        val client = OkHttpClient.Builder()
+        val clientBuilder = OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .addInterceptor { chain ->
@@ -65,9 +65,8 @@ class MainActivity : AppCompatActivity() {
                     throw e
                 }
             }
-            .build()
 
-        val httpFactory = OkHttpEngine.OkHttpFactory(client)
+        val httpFactory = OkHttpEngine.OkHttpFactory(clientBuilder)
 
         val osmSrc = object : BitmapTileSource(
             BitmapTileSource.builder()
