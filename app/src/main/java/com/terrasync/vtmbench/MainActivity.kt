@@ -14,9 +14,12 @@ import androidx.appcompat.app.AppCompatActivity
 import okhttp3.OkHttpClient
 import org.oscim.android.MapView
 import org.oscim.layers.tile.bitmap.BitmapTileLayer
+import org.oscim.tiling.QueryResult
 import org.oscim.tiling.source.OkHttpEngine
 import org.oscim.tiling.source.bitmap.BitmapTileSource
 import java.util.Locale
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 class MainActivity : AppCompatActivity() {
@@ -27,6 +30,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var osmLayer: BitmapTileLayer
     private lateinit var satLayer: BitmapTileLayer
     private var isSat = false
+
+    private val okTiles = AtomicInteger(0)
+    private val errTiles = AtomicInteger(0)
 
     private val kmlPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) loadKml(uri)
@@ -42,28 +48,55 @@ class MainActivity : AppCompatActivity() {
             FrameLayout.LayoutParams.MATCH_PARENT
         ))
 
-        val httpFactory = OkHttpEngine.OkHttpFactory(
-            OkHttpClient.Builder()
-                .addInterceptor { chain ->
-                    val orig = chain.request()
-                    val req = orig.newBuilder()
-                        .header("User-Agent", "TerraSyncVtmBench/1.0 (Android; field-mapping-test)")
-                        .build()
-                    chain.proceed(req)
+        val client = OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .addInterceptor { chain ->
+                val orig = chain.request()
+                val req = orig.newBuilder()
+                    .header("User-Agent", "TerraSyncVtmBench/1.0 (Android)")
+                    .build()
+                try {
+                    val resp = chain.proceed(req)
+                    if (resp.isSuccessful) okTiles.incrementAndGet() else errTiles.incrementAndGet()
+                    resp
+                } catch (e: Exception) {
+                    errTiles.incrementAndGet()
+                    throw e
                 }
-        )
-
-        val osmSrc = BitmapTileSource.builder()
-            .url("https://tile.openstreetmap.org")
-            .tilePath("/{Z}/{X}/{Y}.png")
-            .zoomMin(1)
-            .zoomMax(19)
-            .httpFactory(httpFactory)
+            }
             .build()
 
+        val httpFactory = OkHttpEngine.OkHttpFactory(client)
+
+        val osmSrc = object : BitmapTileSource(
+            BitmapTileSource.builder()
+                .url("https://a.tile.openstreetmap.org")
+                .tilePath("/{z}/{x}/{y}.png")
+                .zoomMin(1)
+                .zoomMax(19)
+                .httpFactory(httpFactory)
+        ) {
+            override fun getDataSource(): org.oscim.tiling.ITileDataSource {
+                val base = super.getDataSource()
+                return object : org.oscim.tiling.ITileDataSource by base {
+                    override fun query(
+                        tile: org.oscim.layers.tile.MapTile,
+                        sink: org.oscim.tiling.ITileDataSink
+                    ) {
+                        val beforeErr = errTiles.get()
+                        base.query(tile, sink)
+                        if (errTiles.get() > beforeErr) {
+                            sink.completed(QueryResult.FAILED)
+                        }
+                    }
+                }
+            }
+        }
+
         val satSrc = BitmapTileSource.builder()
-            .url("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{Z}/{Y}/{X}")
-            .tilePath("")
+            .url("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile")
+            .tilePath("/{z}/{y}/{x}")
             .zoomMin(1)
             .zoomMax(17)
             .httpFactory(httpFactory)
@@ -75,10 +108,10 @@ class MainActivity : AppCompatActivity() {
         mapView.map().layers().add(satLayer)
 
         hud = TextView(this).apply {
-            setBackgroundColor(Color.argb(195, 15, 23, 42))
+            setBackgroundColor(Color.argb(205, 15, 23, 42))
             setTextColor(Color.WHITE)
-            textSize = 12.5f
-            setPadding(24, 14, 24, 14)
+            textSize = 12f
+            setPadding(20, 12, 20, 12)
             text = "VTM GPU • Starting..."
         }
         val topBar = LinearLayout(this).apply {
@@ -95,7 +128,6 @@ class MainActivity : AppCompatActivity() {
                 osmLayer.isEnabled = !isSat
                 satLayer.isEnabled = isSat
                 text = if (isSat) "Map" else "Sat"
-                hud.text = "VTM GPU • Switching to ${if (isSat) "Satellite" else "Map"} tiles..."
                 mapView.map().updateMap(true)
             }
         }
@@ -118,16 +150,18 @@ class MainActivity : AppCompatActivity() {
                 val layerTag = if (isSat) "SAT" else "OSM"
                 hud.text = String.format(
                     Locale.US,
-                    "%s • %d FPS • %,d pins • z%.1f",
+                    "%s • %d FPS • %,d pins • z%.1f • t:%d/%d",
                     layerTag,
                     fps,
                     pinLayer.pinCount,
-                    zoom
+                    zoom,
+                    okTiles.get(),
+                    errTiles.get()
                 )
             }
         }
         mapView.map().layers().add(pinLayer)
-        mapView.map().setMapPosition(36.866, 42.988, (1 shl 12).toDouble())
+        mapView.map().setMapPosition(36.866, 42.988, (1 shl 14).toDouble())
 
         val demo = ArrayList<BenchPin>(20307)
         val cols = 143
@@ -160,7 +194,7 @@ class MainActivity : AppCompatActivity() {
                     Toast.makeText(this, "No coordinates found in file", Toast.LENGTH_LONG).show()
                 } else {
                     pinLayer.setPins(pins)
-                    mapView.map().setMapPosition(pins[0].lat, pins[0].lng, (1 shl 12).toDouble())
+                    mapView.map().setMapPosition(pins[0].lat, pins[0].lng, (1 shl 14).toDouble())
                     Toast.makeText(this, "Loaded ${pins.size} pins", Toast.LENGTH_SHORT).show()
                 }
             }
