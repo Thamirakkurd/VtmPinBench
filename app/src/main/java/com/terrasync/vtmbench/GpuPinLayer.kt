@@ -7,6 +7,7 @@ import org.oscim.core.MercatorProjection
 import org.oscim.core.Tile
 import org.oscim.layers.Layer
 import org.oscim.map.Map
+import org.oscim.renderer.GLState
 import org.oscim.renderer.GLViewport
 import org.oscim.renderer.LayerRenderer
 import java.nio.ByteBuffer
@@ -133,7 +134,7 @@ class GpuPinLayer(
 
             GLES20.glGenTextures(1, ids, 0)
             texId = ids[0]
-            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
+            GLState.bindTex2D(texId)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
@@ -142,6 +143,7 @@ class GpuPinLayer(
             val atlas = buildTeardropAtlas()
             GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, atlas, 0)
             atlas.recycle()
+            GLState.bindTex2D(0)
         }
 
         private fun buildTeardropAtlas(): Bitmap {
@@ -195,18 +197,17 @@ class GpuPinLayer(
             originX = sumX / pins.size
             originY = sumY / pins.size
 
-            // 6 floats/vertex * 6 vertices/pin
             val floatsPerPin = 36
             val buf: FloatBuffer = ByteBuffer
                 .allocateDirect(pins.size * floatsPerPin * 4)
                 .order(ByteOrder.nativeOrder())
                 .asFloatBuffer()
 
-            // Corners relative to bottom-center tip: x in [-0.5..0.5], y in [-1.0..0.0]
-            val cX = floatArrayOf(-0.5f, 0.5f, -0.5f, 0.5f, 0.5f, -0.5f)
-            val cY = floatArrayOf(-1.0f, -1.0f, 0.0f, -1.0f, 0.0f, 0.0f)
-            val uO = floatArrayOf(0f, 1f, 0f, 1f, 1f, 0f)
-            val vO = floatArrayOf(0f, 0f, 1f, 0f, 1f, 1f)
+            // Counter-clockwise winding in NDC
+            val cX = floatArrayOf(-0.5f, -0.5f, 0.5f, 0.5f, -0.5f, 0.5f)
+            val cY = floatArrayOf(-1.0f, 0.0f, -1.0f, -1.0f, 0.0f, 0.0f)
+            val uO = floatArrayOf(0f, 0f, 1f, 1f, 0f, 1f)
+            val vO = floatArrayOf(0f, 1f, 0f, 0f, 1f, 1f)
 
             for (p in pins) {
                 val rx = (MercatorProjection.longitudeToX(p.lng) - originX).toFloat()
@@ -225,9 +226,9 @@ class GpuPinLayer(
             }
             buf.position(0)
             vertexCount = pins.size * 6
-            GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vbo)
+            GLState.bindVertexBuffer(vbo)
             GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, vertexCount * 24, buf, GLES20.GL_STATIC_DRAW)
-            GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0)
+            GLState.bindVertexBuffer(0)
         }
 
         override fun render(v: GLViewport) {
@@ -242,7 +243,6 @@ class GpuPinLayer(
             }
             if (vertexCount == 0 || program == 0) return
 
-            // Organic Maps 3-step sizing: xs (<z8), s (z8..14), full (z14+)
             val scaleFactor = when {
                 zoom < 8.0 -> 0.50f
                 zoom < 14.0 -> 0.72f
@@ -256,10 +256,10 @@ class GpuPinLayer(
             val camRelY = (v.pos.y - originY).toFloat()
             val rad = Math.toRadians(-v.pos.bearing.toDouble())
 
-            GLES20.glUseProgram(program)
-            GLES20.glEnable(GLES20.GL_BLEND)
-            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
-            GLES20.glDisable(GLES20.GL_DEPTH_TEST)
+            GLState.useProgram(program)
+            GLState.blend(true)
+            GLState.test(false, false)
+            GLES20.glDisable(GLES20.GL_CULL_FACE)
 
             GLES20.glUniform2f(uCamRel, camRelX, camRelY)
             GLES20.glUniform1f(uWorldPx, worldPx)
@@ -268,10 +268,11 @@ class GpuPinLayer(
             GLES20.glUniform2f(uPinSize, pinW, pinH)
 
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
+            GLState.bindTex2D(texId)
             GLES20.glUniform1i(uTex, 0)
 
-            GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vbo)
+            GLState.bindVertexBuffer(vbo)
+            GLState.enableVertexArrays(-1, -1)
             GLES20.glEnableVertexAttribArray(aRelPos)
             GLES20.glEnableVertexAttribArray(aCorner)
             GLES20.glEnableVertexAttribArray(aUv)
@@ -284,7 +285,10 @@ class GpuPinLayer(
             GLES20.glDisableVertexAttribArray(aRelPos)
             GLES20.glDisableVertexAttribArray(aCorner)
             GLES20.glDisableVertexAttribArray(aUv)
-            GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0)
+            GLState.bindVertexBuffer(0)
+            GLState.bindTex2D(0)
+            GLState.useProgram(0)
+            GLES20.glEnable(GLES20.GL_CULL_FACE)
         }
     }
 }
