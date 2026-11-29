@@ -1,0 +1,158 @@
+package com.terrasync.vtmbench
+
+import android.graphics.Color
+import android.net.Uri
+import android.os.Bundle
+import android.view.Gravity
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import okhttp3.OkHttpClient
+import org.oscim.android.MapView
+import org.oscim.layers.tile.bitmap.BitmapTileLayer
+import org.oscim.tiling.source.OkHttpEngine
+import org.oscim.tiling.source.bitmap.BitmapTileSource
+import java.util.Locale
+import kotlin.concurrent.thread
+import kotlin.math.sqrt
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var mapView: MapView
+    private lateinit var pinLayer: GpuPinLayer
+    private lateinit var hud: TextView
+    private lateinit var osmLayer: BitmapTileLayer
+    private lateinit var satLayer: BitmapTileLayer
+    private var isSat = false
+
+    private val kmlPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) loadKml(uri)
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        val root = FrameLayout(this)
+        mapView = MapView(this)
+        root.addView(mapView, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+
+        val httpFactory = OkHttpEngine.OkHttpFactory(
+            OkHttpClient.Builder().addInterceptor { chain ->
+                chain.proceed(chain.request().newBuilder().header("User-Agent", "VtmPinBench/1.0").build())
+            }
+        )
+
+        val osmSrc = BitmapTileSource.builder()
+            .url("https://tile.openstreetmap.org")
+            .tilePath("/{Z}/{X}/{Y}.png")
+            .zoomMin(1).zoomMax(19)
+            .httpFactory(httpFactory)
+            .build()
+        val satSrc = BitmapTileSource.builder()
+            .url("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile")
+            .tilePath("/{Z}/{Y}/{X}")
+            .zoomMin(1).zoomMax(17)
+            .httpFactory(httpFactory)
+            .build()
+
+        osmLayer = BitmapTileLayer(mapView.map(), osmSrc)
+        satLayer = BitmapTileLayer(mapView.map(), satSrc).apply { isEnabled = false }
+        mapView.map().layers().add(osmLayer)
+        mapView.map().layers().add(satLayer)
+
+        hud = TextView(this).apply {
+            setBackgroundColor(Color.argb(190, 15, 23, 42))
+            setTextColor(Color.WHITE)
+            textSize = 13f
+            setPadding(24, 14, 24, 14)
+            text = "Loading 20,307 pins..."
+        }
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(16, 80, 16, 12)
+        }
+        topBar.addView(hud, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+        val btnSat = Button(this).apply {
+            text = "Sat"
+            setOnClickListener {
+                isSat = !isSat
+                osmLayer.isEnabled = !isSat
+                satLayer.isEnabled = isSat
+                text = if (isSat) "Map" else "Sat"
+                mapView.map().updateMap(true)
+            }
+        }
+        val btnKml = Button(this).apply {
+            text = "KML"
+            setOnClickListener { kmlPicker.launch(arrayOf("*/*")) }
+        }
+        topBar.addView(btnSat)
+        topBar.addView(btnKml)
+        root.addView(topBar, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP
+        ))
+
+        setContentView(root)
+
+        pinLayer = GpuPinLayer(mapView.map(), resources.displayMetrics.density) { zoom, fps ->
+            runOnUiThread {
+                hud.text = String.format(Locale.US, "VTM GPU • %d FPS • %,d pins • z%.1f", fps, pinLayer.pinCount, zoom)
+            }
+        }
+        mapView.map().layers().add(pinLayer)
+        mapView.map().setMapPosition(36.866, 42.988, (1 shl 12).toDouble())
+
+        // Generate 20,307 Duhok grid pins immediately
+        val demo = ArrayList<BenchPin>(20307)
+        val cols = 143
+        for (i in 0 until 20307) {
+            val r = i / cols
+            val c = i % cols
+            val lat = 36.820 + r * 0.00065
+            val lng = 42.930 + c * 0.00080
+            demo.add(BenchPin(lat, lng, i % 3))
+        }
+        pinLayer.setPins(demo)
+    }
+
+    private fun loadKml(uri: Uri) {
+        Toast.makeText(this, "Reading KML...", Toast.LENGTH_SHORT).show()
+        thread {
+            val text = runCatching {
+                contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            }.getOrNull().orEmpty()
+            val rx = Regex("""<coordinates>\s*([-\d.]+),([-\d.]+)""")
+            val pins = ArrayList<BenchPin>()
+            var idx = 0
+            for (m in rx.findAll(text)) {
+                val lng = m.groupValues[1].toDoubleOrNull() ?: continue
+                val lat = m.groupValues[2].toDoubleOrNull() ?: continue
+                pins.add(BenchPin(lat, lng, idx++ % 3))
+            }
+            runOnUiThread {
+                if (pins.isEmpty()) {
+                    Toast.makeText(this, "No coordinates found in file", Toast.LENGTH_LONG).show()
+                } else {
+                    pinLayer.setPins(pins)
+                    mapView.map().setMapPosition(pins[0].lat, pins[0].lng, (1 shl 12).toDouble())
+                    Toast.makeText(this, "Loaded ${pins.size} pins", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    override fun onResume() { super.onResume(); mapView.onResume() }
+    override fun onPause() { mapView.onPause(); super.onPause() }
+    override fun onDestroy() { mapView.onDestroy(); super.onDestroy() }
+}
