@@ -18,7 +18,6 @@ import org.oscim.tiling.source.OkHttpEngine
 import org.oscim.tiling.source.bitmap.BitmapTileSource
 import java.util.Locale
 import kotlin.concurrent.thread
-import kotlin.math.sqrt
 
 class MainActivity : AppCompatActivity() {
 
@@ -44,21 +43,30 @@ class MainActivity : AppCompatActivity() {
         ))
 
         val httpFactory = OkHttpEngine.OkHttpFactory(
-            OkHttpClient.Builder().addInterceptor { chain ->
-                chain.proceed(chain.request().newBuilder().header("User-Agent", "VtmPinBench/1.0").build())
-            }
+            OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                    val orig = chain.request()
+                    val req = orig.newBuilder()
+                        .header("User-Agent", "TerraSyncVtmBench/1.0 (Android; field-mapping-test)")
+                        .build()
+                    chain.proceed(req)
+                }
+                .build()
         )
 
         val osmSrc = BitmapTileSource.builder()
             .url("https://tile.openstreetmap.org")
             .tilePath("/{Z}/{X}/{Y}.png")
-            .zoomMin(1).zoomMax(19)
+            .zoomMin(1)
+            .zoomMax(19)
             .httpFactory(httpFactory)
             .build()
+
         val satSrc = BitmapTileSource.builder()
-            .url("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile")
-            .tilePath("/{Z}/{Y}/{X}")
-            .zoomMin(1).zoomMax(17)
+            .url("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{Z}/{Y}/{X}")
+            .tilePath("")
+            .zoomMin(1)
+            .zoomMax(17)
             .httpFactory(httpFactory)
             .build()
 
@@ -68,11 +76,11 @@ class MainActivity : AppCompatActivity() {
         mapView.map().layers().add(satLayer)
 
         hud = TextView(this).apply {
-            setBackgroundColor(Color.argb(190, 15, 23, 42))
+            setBackgroundColor(Color.argb(195, 15, 23, 42))
             setTextColor(Color.WHITE)
-            textSize = 13f
+            textSize = 12.5f
             setPadding(24, 14, 24, 14)
-            text = "Loading 20,307 pins..."
+            text = "VTM GPU • Starting..."
         }
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -88,6 +96,7 @@ class MainActivity : AppCompatActivity() {
                 osmLayer.isEnabled = !isSat
                 satLayer.isEnabled = isSat
                 text = if (isSat) "Map" else "Sat"
+                hud.text = "VTM GPU • Switching to ${if (isSat) "Satellite" else "Map"} tiles..."
                 mapView.map().updateMap(true)
             }
         }
@@ -107,13 +116,20 @@ class MainActivity : AppCompatActivity() {
 
         pinLayer = GpuPinLayer(mapView.map(), resources.displayMetrics.density) { zoom, fps ->
             runOnUiThread {
-                hud.text = String.format(Locale.US, "VTM GPU • %d FPS • %,d pins • z%.1f", fps, pinLayer.pinCount, zoom)
+                val layerTag = if (isSat) "SAT" else "OSM"
+                hud.text = String.format(
+                    Locale.US,
+                    "%s • %d FPS • %,d pins • z%.1f",
+                    layerTag,
+                    fps,
+                    pinLayer.pinCount,
+                    zoom
+                )
             }
         }
         mapView.map().layers().add(pinLayer)
         mapView.map().setMapPosition(36.866, 42.988, (1 shl 12).toDouble())
 
-        // Generate 20,307 Duhok grid pins immediately
         val demo = ArrayList<BenchPin>(20307)
         val cols = 143
         for (i in 0 until 20307) {
