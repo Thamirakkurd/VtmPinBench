@@ -51,7 +51,6 @@ class MainActivity : AppCompatActivity() {
                         .build()
                     chain.proceed(req)
                 }
-                .build()
         )
 
         val osmSrc = BitmapTileSource.builder()
